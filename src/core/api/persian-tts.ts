@@ -159,23 +159,23 @@ export async function synthesizePersianSpeech(
   return { dataUrl, meta };
 }
 
-function splitIntoSentences(line: string): string[] {
-  return line
-    .split(/(?<=[.!?؟؛…][»"')\]\u200c]*)\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function splitLongSentence(sentence: string, maxLen: number): string[] {
+function splitLongLine(line: string, maxLen: number): string[] {
   const parts: string[] = [];
-  let rest = sentence;
+  let rest = line;
   while (rest.length > maxLen) {
     let cut = -1;
     const minCut = Math.floor(maxLen * 0.4);
-    for (const sep of ['،', ',', ';', ':', '—', '-']) {
-      const idx = rest.lastIndexOf(sep, maxLen);
-      if (idx >= minCut && idx + 1 > cut) {
-        cut = idx + 1;
+    const windowStr = rest.slice(0, maxLen + 1);
+    // Prefer cutting right after sentence-ending punctuation.
+    const sentenceMatches = Array.from(windowStr.matchAll(/[.!?؟؛…][»"')\]\u200c]*(?=\s|$)/g));
+    for (const m of sentenceMatches) {
+      const end = (m.index ?? 0) + m[0].length;
+      if (end >= minCut && end <= maxLen) cut = end;
+    }
+    if (cut < minCut) {
+      for (const sep of ['،', ',', ';', ':', '—', '-']) {
+        const idx = rest.lastIndexOf(sep, maxLen);
+        if (idx >= minCut && idx + 1 > cut) cut = idx + 1;
       }
     }
     if (cut < minCut) {
@@ -191,10 +191,10 @@ function splitLongSentence(sentence: string, maxLen: number): string[] {
 }
 
 /**
- * Split text line-by-line, then sentence-by-sentence, so Gradio TTS stays
- * responsive and reads naturally in order without cutting mid-sentence.
+ * Keep each paragraph/line whole up to `maxLen` (fewer TTS requests and pauses),
+ * and split longer text at sentence boundaries.
  */
-export function chunkTextForTts(text: string, maxLen = 220): string[] {
+export function chunkTextForTts(text: string, maxLen = 420): string[] {
   const lines = text
     .replace(/\r\n?/g, '\n')
     .split(/\n+/)
@@ -205,12 +205,10 @@ export function chunkTextForTts(text: string, maxLen = 220): string[] {
 
   const parts: string[] = [];
   for (const line of lines) {
-    for (const sentence of splitIntoSentences(line)) {
-      if (sentence.length <= maxLen) {
-        parts.push(sentence);
-      } else {
-        parts.push(...splitLongSentence(sentence, maxLen));
-      }
+    if (line.length <= maxLen) {
+      parts.push(line);
+    } else {
+      parts.push(...splitLongLine(line, maxLen));
     }
   }
   return parts;

@@ -16,7 +16,7 @@ describe('selectionToParagraphs', () => {
     expect(selectionToParagraphs('اولین بند\n\nدومین بند')).toEqual(['اولین بند', 'دومین بند']);
   });
 
-  it('splits on single line breaks', () => {
-    expect(selectionToParagraphs('خط اول\nخط دوم\nخط سوم')).toEqual(['خط اول', 'خط دوم', 'خط سوم']);
+  it('keeps a single-newline selection as one paragraph for continuous reading', () => {
+    expect(selectionToParagraphs('جمله اول.\nجمله دوم.')).toEqual(['جمله اول. جمله دوم.']);
   });
 });

@@ -51,9 +51,16 @@ describe('SpeechEngine', () => {
     expect(engine.getState()).toBe('stopped');
   });
 
-  it('chunks text line-by-line and sentence-by-sentence in order', () => {
-    const chunks = chunkTextForTts('خط اول. جمله دوم؟\nخط دوم: عدد 3.14 اینجا است.');
-    expect(chunks).toEqual(['خط اول.', 'جمله دوم؟', 'خط دوم: عدد 3.14 اینجا است.']);
+  it('keeps short paragraphs whole and splits long ones at sentence boundaries', () => {
+    expect(chunkTextForTts('جمله اول. جمله دوم؟ ادامه متن.')).toEqual([
+      'جمله اول. جمله دوم؟ ادامه متن.',
+    ]);
+    const long =
+      'این جمله اول است و به اندازه کافی طولانی است تا تست شود. این جمله دوم است که باید در بخش بعدی خوانده شود.';
+    expect(chunkTextForTts(long, 65)).toEqual([
+      'این جمله اول است و به اندازه کافی طولانی است تا تست شود.',
+      'این جمله دوم است که باید در بخش بعدی خوانده شود.',
+    ]);
   });
 
   it('ignores stale utterances from a superseded play call', async () => {
