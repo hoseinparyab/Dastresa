@@ -80,8 +80,9 @@ export function highlightSpeechText(
     if (!content || content.length < 2) continue;
     const idx = content.indexOf(probe);
     if (idx < 0) continue;
-    // Prefer the tightest matching block.
-    const score = (idx === 0 ? 200 : 0) - content.length;
+    // Prefer article body matches, then the tightest matching block.
+    const inArticle = Boolean(node.closest('article'));
+    const score = (inArticle ? 1000 : 0) + (idx === 0 ? 200 : 0) - content.length;
     if (score > bestScore) {
       bestScore = score;
       match = node;
@@ -91,7 +92,7 @@ export function highlightSpeechText(
   if (!match) return null;
 
   match.setAttribute('data-Dastresa-speech', 'active');
-  highlightExactRange(doc, match, probe);
+  highlightExactRange(doc, match, needle);
 
   if (typeof match.scrollIntoView === 'function') {
     const reduce = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
@@ -104,49 +105,46 @@ function highlightExactRange(doc: Document, root: HTMLElement, needle: string): 
   const CSSApi = doc.defaultView?.CSS;
   if (!CSSApi?.highlights || typeof Highlight === 'undefined') return;
 
-  const pieces: Array<{ node: Text; start: number; end: number }> = [];
-  let full = '';
+  // Build a whitespace-normalized string while keeping a 1:1 map to (Text, offset).
+  const positions: Array<{ node: Text; offset: number }> = [];
+  let normalized = '';
+  let prevSpace = true;
+
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let current = walker.nextNode();
   while (current) {
     const textNode = current as Text;
     const value = textNode.nodeValue ?? '';
-    pieces.push({ node: textNode, start: full.length, end: full.length + value.length });
-    full += value;
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i]!;
+      if (/\s/.test(ch)) {
+        if (!prevSpace) {
+          normalized += ' ';
+          positions.push({ node: textNode, offset: i });
+          prevSpace = true;
+        }
+      } else {
+        normalized += ch;
+        positions.push({ node: textNode, offset: i });
+        prevSpace = false;
+      }
+    }
     current = walker.nextNode();
   }
 
-  const idx = full.indexOf(needle);
+  const idx = normalized.indexOf(needle);
   if (idx < 0) return;
-  const end = Math.min(
-    full.length,
-    idx + Math.max(needle.length, Math.min(120, full.length - idx)),
-  );
-
-  const startPoint = pointAt(pieces, idx);
-  const endPoint = pointAt(pieces, end);
-  if (!startPoint || !endPoint) return;
+  const startPos = positions[idx];
+  const lastIdx = Math.min(positions.length - 1, idx + needle.length - 1);
+  const endPos = positions[lastIdx];
+  if (!startPos || !endPos) return;
 
   try {
     const range = doc.createRange();
-    range.setStart(startPoint.node, startPoint.offset);
-    range.setEnd(endPoint.node, endPoint.offset);
+    range.setStart(startPos.node, startPos.offset);
+    range.setEnd(endPos.node, endPos.offset + 1);
     CSSApi.highlights.set(HIGHLIGHT_NAME, new Highlight(range));
   } catch {
     // Corrupt DOM ranges are ignored; block outline still shows.
   }
-}
-
-function pointAt(
-  pieces: Array<{ node: Text; start: number; end: number }>,
-  index: number,
-): { node: Text; offset: number } | null {
-  for (const piece of pieces) {
-    if (index >= piece.start && index <= piece.end) {
-      return { node: piece.node, offset: index - piece.start };
-    }
-  }
-  const last = pieces[pieces.length - 1];
-  if (!last) return null;
-  return { node: last.node, offset: last.node.nodeValue?.length ?? 0 };
 }

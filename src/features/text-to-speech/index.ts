@@ -8,6 +8,7 @@ import {
   highlightSpeechText,
   removeSpeechHighlightStyles,
 } from '@/features/text-to-speech/highlight';
+import { collectArticleParagraphs } from '@/features/text-to-speech/page-text';
 import { SelectionCapture } from '@/features/text-to-speech/selection';
 
 type SynthResponse = { ok: true; dataUrl: string } | { ok: false; error?: string };
@@ -69,6 +70,7 @@ export class SpeechEngine implements ISpeechEngine {
   private audioCtx: AudioContext | null = null;
   private bufferSource: AudioBufferSourceNode | null = null;
   private cancelled = false;
+  private runId = 0;
 
   constructor(
     private readonly synth: SpeechSynthesis,
@@ -84,6 +86,7 @@ export class SpeechEngine implements ISpeechEngine {
   }
 
   async play(paragraphs: string[] = this.paragraphs): Promise<void> {
+    const myRun = ++this.runId;
     this.cancelled = false;
     this.stopPlaybackOnly();
     this.paragraphs = paragraphs
@@ -100,12 +103,13 @@ export class SpeechEngine implements ISpeechEngine {
       try {
         // Unlock audio during the user gesture; otherwise play() fails after the long TTS wait.
         await this.ensureAudioContext();
+        if (this.cancelled || myRun !== this.runId) return;
         this.setState('loading');
         this.onNotice?.('info', 'speechLoading');
-        await this.speakRemoteCurrent();
+        await this.speakRemoteCurrent(myRun);
         return;
       } catch (error) {
-        if (this.cancelled) return;
+        if (this.cancelled || myRun !== this.runId) return;
         // After Reload of the extension, old content scripts cannot talk to the new SW.
         if (isExtensionContextInvalidated(error)) {
           console.warn('[Dastresa] Extension context invalidated — refresh the page', error);
@@ -124,8 +128,9 @@ export class SpeechEngine implements ISpeechEngine {
       }
     }
 
+    if (this.cancelled || myRun !== this.runId) return;
     this.synth.cancel();
-    this.speakBrowserCurrent();
+    this.speakBrowserCurrent(myRun);
   }
 
   pause(): void {
@@ -163,6 +168,7 @@ export class SpeechEngine implements ISpeechEngine {
   }
 
   stop(): void {
+    this.runId += 1;
     this.cancelled = true;
     this.stopPlaybackOnly();
     this.index = 0;
@@ -224,13 +230,13 @@ export class SpeechEngine implements ISpeechEngine {
     return this.audioCtx;
   }
 
-  private async playDataUrl(dataUrl: string): Promise<void> {
+  private async playDataUrl(dataUrl: string, myRun: number): Promise<void> {
     const ctx = await this.ensureAudioContext();
     const res = await fetch(dataUrl);
     if (!res.ok) throw new Error('persian_tts_play_error');
     const raw = await res.arrayBuffer();
     const buffer = await ctx.decodeAudioData(raw.slice(0));
-    if (this.cancelled) return;
+    if (this.cancelled || myRun !== this.runId) return;
 
     await new Promise<void>((resolve, reject) => {
       try {
@@ -264,8 +270,8 @@ export class SpeechEngine implements ISpeechEngine {
     });
   }
 
-  private async speakRemoteCurrent(): Promise<void> {
-    if (this.cancelled) return;
+  private async speakRemoteCurrent(myRun: number): Promise<void> {
+    if (this.cancelled || myRun !== this.runId) return;
     const text = this.paragraphs[this.index];
     if (!text) {
       this.setState('idle');
@@ -278,22 +284,24 @@ export class SpeechEngine implements ISpeechEngine {
     this.scrollToHighlight(text);
 
     const dataUrl = await requestPersianAudio(text);
-    if (this.cancelled) return;
+    if (this.cancelled || myRun !== this.runId) return;
 
     try {
-      await this.playDataUrl(dataUrl);
+      await this.playDataUrl(dataUrl, myRun);
     } catch (error) {
+      if (this.cancelled || myRun !== this.runId) return;
       this.onNotice?.('error', 'speechErrorPlay');
       throw error;
     }
 
-    if (this.cancelled) return;
+    if (this.cancelled || myRun !== this.runId) return;
     this.index += 1;
-    if (this.index < this.paragraphs.length) await this.speakRemoteCurrent();
+    if (this.index < this.paragraphs.length) await this.speakRemoteCurrent(myRun);
     else this.setState('idle');
   }
 
-  private speakBrowserCurrent(): void {
+  private speakBrowserCurrent(myRun: number): void {
+    if (this.cancelled || myRun !== this.runId) return;
     const text = this.paragraphs[this.index];
     if (!text) {
       this.setState('idle');
@@ -311,17 +319,20 @@ export class SpeechEngine implements ISpeechEngine {
       (/[\u0600-\u06FF]/.test(text) ? 'fa-IR' : document.documentElement.lang || 'en-US');
 
     utterance.onstart = () => {
+      if (this.cancelled || myRun !== this.runId) return;
       this.setState('playing');
       this.onNotice?.('info', 'speechPlaying');
       this.onParagraph(this.index, text);
       this.scrollToHighlight(text);
     };
     utterance.onend = () => {
+      if (this.cancelled || myRun !== this.runId) return;
       this.index += 1;
-      if (this.index < this.paragraphs.length) this.speakBrowserCurrent();
+      if (this.index < this.paragraphs.length) this.speakBrowserCurrent(myRun);
       else this.setState('idle');
     };
     utterance.onerror = () => {
+      if (this.cancelled || myRun !== this.runId) return;
       this.onNotice?.('error', 'speechErrorPlay');
       this.setState('stopped');
     };
@@ -396,6 +407,11 @@ export class TextToSpeechFeature implements IFeature {
     this.unsubs.push(
       ctx.bus.on(EVENTS.READER_CONTENT_READY, ({ paragraphs }) => {
         this.paragraphs = paragraphs;
+      }),
+    );
+    this.unsubs.push(
+      ctx.bus.on(EVENTS.READER_DEACTIVATED, () => {
+        this.paragraphs = [];
       }),
     );
     this.unsubs.push(
@@ -482,9 +498,7 @@ export class TextToSpeechFeature implements IFeature {
   }
 
   private fromPage(): string[] {
-    return Array.from(document.querySelectorAll('p, article p, main p'))
-      .map((p) => p.textContent?.trim() ?? '')
-      .filter((t) => t.length > 20);
+    return collectArticleParagraphs(document);
   }
 
   dispose(): void {

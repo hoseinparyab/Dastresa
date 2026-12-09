@@ -159,20 +159,59 @@ export async function synthesizePersianSpeech(
   return { dataUrl, meta };
 }
 
-/** Split long paragraphs so Gradio stays responsive. */
-export function chunkTextForTts(text: string, maxLen = 420): string[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= maxLen) return [clean];
+function splitIntoSentences(line: string): string[] {
+  return line
+    .split(/(?<=[.!?؟؛…][»"')\]\u200c]*)\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
+function splitLongSentence(sentence: string, maxLen: number): string[] {
   const parts: string[] = [];
-  let rest = clean;
+  let rest = sentence;
   while (rest.length > maxLen) {
-    let cut = rest.lastIndexOf(' ', maxLen);
-    if (cut < maxLen * 0.4) cut = maxLen;
-    parts.push(rest.slice(0, cut).trim());
+    let cut = -1;
+    const minCut = Math.floor(maxLen * 0.4);
+    for (const sep of ['،', ',', ';', ':', '—', '-']) {
+      const idx = rest.lastIndexOf(sep, maxLen);
+      if (idx >= minCut && idx + 1 > cut) {
+        cut = idx + 1;
+      }
+    }
+    if (cut < minCut) {
+      cut = rest.lastIndexOf(' ', maxLen);
+    }
+    if (cut < minCut) cut = maxLen;
+    const head = rest.slice(0, cut).trim();
+    if (head) parts.push(head);
     rest = rest.slice(cut).trim();
   }
   if (rest) parts.push(rest);
+  return parts;
+}
+
+/**
+ * Split text line-by-line, then sentence-by-sentence, so Gradio TTS stays
+ * responsive and reads naturally in order without cutting mid-sentence.
+ */
+export function chunkTextForTts(text: string, maxLen = 220): string[] {
+  const lines = text
+    .replace(/\r\n?/g, '\n')
+    .split(/\n+/)
+    .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return [];
+
+  const parts: string[] = [];
+  for (const line of lines) {
+    for (const sentence of splitIntoSentences(line)) {
+      if (sentence.length <= maxLen) {
+        parts.push(sentence);
+      } else {
+        parts.push(...splitLongSentence(sentence, maxLen));
+      }
+    }
+  }
   return parts;
 }

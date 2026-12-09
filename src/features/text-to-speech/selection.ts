@@ -2,20 +2,16 @@
 export const MIN_SELECTION_CHARS = 2;
 
 /**
- * Split a user text selection into speakable paragraphs.
- * Prefers blank-line breaks; falls back to a single normalized block.
+ * Split a user text selection into speakable lines/paragraphs.
  */
 export function selectionToParagraphs(text: string): string[] {
-  const clean = text.replace(/\r\n/g, '\n').trim();
+  const clean = text.replace(/\r\n?/g, '\n').trim();
   if (!clean) return [];
 
-  const byBlank = clean
-    .split(/\n\s*\n/)
-    .map((part) => part.replace(/\s+/g, ' ').trim())
+  return clean
+    .split(/\n+/)
+    .map((part) => part.replace(/[ \t\f\v]+/g, ' ').trim())
     .filter(Boolean);
-  if (byBlank.length > 1) return byBlank;
-
-  return [clean.replace(/\s+/g, ' ').trim()].filter(Boolean);
 }
 
 /**
@@ -31,8 +27,10 @@ export class SelectionCapture {
     // Ignore selections that live entirely inside our Shadow DOM hosts.
     const anchor = sel.anchorNode;
     if (anchor && this.isInsideExtensionUi(anchor)) return;
-    const text = sel.toString().replace(/\s+/g, ' ').trim();
-    if (text.length >= MIN_SELECTION_CHARS) this.cached = text;
+    const raw = sel.toString().replace(/\r\n?/g, '\n').trim();
+    if (raw.replace(/\s+/g, ' ').trim().length >= MIN_SELECTION_CHARS) {
+      this.cached = raw;
+    }
   };
 
   /** Plain page click (not a drag-select) clears the cached range so "read" returns to full page. */
