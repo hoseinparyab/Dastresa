@@ -15,4 +15,8 @@ describe('selectionToParagraphs', () => {
   it('splits on blank lines', () => {
     expect(selectionToParagraphs('اولین بند\n\nدومین بند')).toEqual(['اولین بند', 'دومین بند']);
   });
+
+  it('splits on single line breaks', () => {
+    expect(selectionToParagraphs('خط اول\nخط دوم\nخط سوم')).toEqual(['خط اول', 'خط دوم', 'خط سوم']);
+  });
 });

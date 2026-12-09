@@ -27,4 +27,26 @@ describe('collectArticleParagraphs', () => {
     document.body.innerHTML = `<main><p>متنی بدون تگ مقاله که نباید به‌صورت پیش‌فرض خوانده شود</p></main>`;
     expect(collectArticleParagraphs(document)).toEqual([]);
   });
+
+  it('reads lines in order, preserves <br> breaks, keeps short headings, and avoids nested duplicates', () => {
+    document.body.innerHTML = `
+      <article>
+        <h1>تیتر کوتاه</h1>
+        <p>خط اول متن<br>خط دوم متن</p>
+        <ul>
+          <li><p>مورد اول داخل پاراگراف</p></li>
+          <li>مورد دوم</li>
+        </ul>
+        <p aria-hidden="true">متن مخفی نباید خوانده شود</p>
+      </article>
+    `;
+
+    expect(collectArticleParagraphs(document)).toEqual([
+      'تیتر کوتاه',
+      'خط اول متن',
+      'خط دوم متن',
+      'مورد اول داخل پاراگراف',
+      'مورد دوم',
+    ]);
+  });
 });
