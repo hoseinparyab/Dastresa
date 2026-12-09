@@ -157,6 +157,10 @@ export function ToolbarApp({
   const skipChipClick = useRef(false);
   const reduceMotion = useMemo(() => prefersReducedMotion(), []);
   const pos = useMemo(() => dragPos ?? { x, y }, [dragPos, x, y]);
+  const posRef = useRef(pos);
+  useEffect(() => {
+    posRef.current = pos;
+  }, [pos]);
   const primary = useMemo(
     () => primaryButtons(locale, { readerMode, readingFocus, summarizing, speechLoading }),
     [locale, readerMode, readingFocus, summarizing, speechLoading],
@@ -178,13 +182,13 @@ export function ToolbarApp({
   }, [moreOpen, panelOpen]);
 
   const reclampToViewport = useCallback(() => {
+    const current = posRef.current;
     const width = panelOpen ? PANEL_W : CHIP_W;
     const height = liveHeight();
-    const next = clampPos(window, pos, width, height);
-    if (next.x === pos.x && next.y === pos.y) return;
+    const next = clampPos(window, current, width, height);
+    if (next.x === current.x && next.y === current.y) return;
     setDragPos(next);
-    onMoved(next.x, next.y);
-  }, [liveHeight, onMoved, panelOpen, pos]);
+  }, [liveHeight, panelOpen]);
 
   useEffect(() => {
     window.addEventListener('resize', reclampToViewport);
@@ -197,22 +201,21 @@ export function ToolbarApp({
     if (!el || !panelOpen) return;
 
     const run = () => {
+      const current = posRef.current;
       const height = Math.min(
         el.getBoundingClientRect().height || panelHeight(true, moreOpen),
         window.innerHeight - 24,
       );
-      const next = clampPos(window, { x: pos.x, y: pos.y }, PANEL_W, height);
-      if (next.x === pos.x && next.y === pos.y) return;
+      const next = clampPos(window, current, PANEL_W, height);
+      if (next.x === current.x && next.y === current.y) return;
       setDragPos(next);
-      onMoved(next.x, next.y);
     };
 
     run();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => run()) : null;
     ro?.observe(el);
     return () => ro?.disconnect();
-    // Intentionally depend on expand state only; pos is read fresh inside run via closure update each effect.
-  }, [moreOpen, panelOpen, onMoved, pos.x, pos.y]);
+  }, [moreOpen, panelOpen]);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
