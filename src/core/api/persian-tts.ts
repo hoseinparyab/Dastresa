@@ -31,6 +31,22 @@ export type PersianTtsResult = {
   meta?: string;
 };
 
+const REQUEST_TIMEOUT_MS = 25_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 let loggedInAt = 0;
 
 /**
@@ -44,7 +60,7 @@ async function login(auth: PersianTtsAuth): Promise<void> {
     username: auth.username,
     password: auth.password,
   });
-  const res = await fetch(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.LOGIN_PATH}`, {
+  const res = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.LOGIN_PATH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
@@ -77,9 +93,12 @@ function parseCompletePayload(streamText: string): {
 }
 
 async function waitForAudioUrl(eventId: string): Promise<{ url: string; meta?: string }> {
-  const res = await fetch(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}/${eventId}`, {
-    credentials: 'include',
-  });
+  const res = await fetchWithTimeout(
+    `${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}/${eventId}`,
+    {
+      credentials: 'include',
+    },
+  );
   if (!res.ok) {
     throw new Error(`persian_tts_poll_${res.status}`);
   }
@@ -90,7 +109,7 @@ async function waitForAudioUrl(eventId: string): Promise<{ url: string; meta?: s
 }
 
 async function audioUrlToDataUrl(url: string): Promise<string> {
-  const res = await fetch(url, { credentials: 'include' });
+  const res = await fetchWithTimeout(url, { credentials: 'include' });
   if (!res.ok) throw new Error(`persian_tts_audio_${res.status}`);
   const buf = await res.arrayBuffer();
   const bytes = new Uint8Array(buf);
@@ -129,7 +148,7 @@ export async function synthesizePersianSpeech(
     ],
   };
 
-  let call = await fetch(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
+  let call = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -139,7 +158,7 @@ export async function synthesizePersianSpeech(
   if (call.status === 401 || call.status === 403) {
     loggedInAt = 0;
     await login(auth);
-    call = await fetch(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
+    call = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -159,23 +178,70 @@ export async function synthesizePersianSpeech(
   return { dataUrl, meta };
 }
 
-function splitIntoSentences(line: string): string[] {
-  return line
-    .split(/(?<=[.!?؟؛…][»"')\]\u200c]*)\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+export type SpeechSegment = {
+  text: string;
+  lang: 'fa' | 'en';
+};
+
+const LATIN_PHRASE_RE =
+  /[A-Za-z0-9'’.:+\-/]*[A-Za-z][A-Za-z0-9'’.:+\-/]*(?:\s+[A-Za-z0-9'’.:+\-/]*[A-Za-z0-9][A-Za-z0-9'’.:+\-/]*)*/g;
+
+/**
+ * Split a mixed Persian/English string into ordered speech segments so
+ * English words/titles inside Persian paragraphs are spoken by an English voice.
+ */
+export function splitMixedLanguageSegments(text: string): SpeechSegment[] {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (!/[\u0600-\u06FF]/.test(clean)) {
+    return [{ text: clean, lang: 'en' }];
+  }
+
+  const segments: SpeechSegment[] = [];
+  let cursor = 0;
+  for (const match of clean.matchAll(LATIN_PHRASE_RE)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (start > cursor) {
+      const before = clean.slice(cursor, start).trim();
+      if (before && /[\p{L}\p{N}]/u.test(before)) {
+        segments.push({ text: before, lang: 'fa' });
+      }
+    }
+    const enPart = match[0].replace(/^[\s.,:;!?]+|[\s.,:;!?]+$/g, '').trim();
+    if (enPart && /[A-Za-z]/.test(enPart)) {
+      segments.push({ text: enPart, lang: 'en' });
+    }
+    cursor = end;
+  }
+
+  if (cursor < clean.length) {
+    const tail = clean.slice(cursor).trim();
+    if (tail && /[\p{L}\p{N}]/u.test(tail)) {
+      segments.push({ text: tail, lang: 'fa' });
+    }
+  }
+
+  return segments.length > 0 ? segments : [{ text: clean, lang: 'fa' }];
 }
 
-function splitLongSentence(sentence: string, maxLen: number): string[] {
+function splitLongLine(line: string, maxLen: number): string[] {
   const parts: string[] = [];
-  let rest = sentence;
+  let rest = line;
   while (rest.length > maxLen) {
     let cut = -1;
     const minCut = Math.floor(maxLen * 0.4);
-    for (const sep of ['،', ',', ';', ':', '—', '-']) {
-      const idx = rest.lastIndexOf(sep, maxLen);
-      if (idx >= minCut && idx + 1 > cut) {
-        cut = idx + 1;
+    const windowStr = rest.slice(0, maxLen + 1);
+    // Prefer cutting right after sentence-ending punctuation.
+    const sentenceMatches = Array.from(windowStr.matchAll(/[.!?؟؛…][»"')\]\u200c]*(?=\s|$)/g));
+    for (const m of sentenceMatches) {
+      const end = (m.index ?? 0) + m[0].length;
+      if (end >= minCut && end <= maxLen) cut = end;
+    }
+    if (cut < minCut) {
+      for (const sep of ['،', ',', ';', ':', '—', '-']) {
+        const idx = rest.lastIndexOf(sep, maxLen);
+        if (idx >= minCut && idx + 1 > cut) cut = idx + 1;
       }
     }
     if (cut < minCut) {
@@ -191,10 +257,10 @@ function splitLongSentence(sentence: string, maxLen: number): string[] {
 }
 
 /**
- * Split text line-by-line, then sentence-by-sentence, so Gradio TTS stays
- * responsive and reads naturally in order without cutting mid-sentence.
+ * Keep each paragraph/line whole up to `maxLen` (fewer TTS requests and pauses),
+ * and split longer text at sentence boundaries.
  */
-export function chunkTextForTts(text: string, maxLen = 220): string[] {
+export function chunkTextForTts(text: string, maxLen = 420): string[] {
   const lines = text
     .replace(/\r\n?/g, '\n')
     .split(/\n+/)
@@ -205,12 +271,10 @@ export function chunkTextForTts(text: string, maxLen = 220): string[] {
 
   const parts: string[] = [];
   for (const line of lines) {
-    for (const sentence of splitIntoSentences(line)) {
-      if (sentence.length <= maxLen) {
-        parts.push(sentence);
-      } else {
-        parts.push(...splitLongSentence(sentence, maxLen));
-      }
+    if (line.length <= maxLen) {
+      parts.push(line);
+    } else {
+      parts.push(...splitLongLine(line, maxLen));
     }
   }
   return parts;

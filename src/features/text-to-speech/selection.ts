@@ -2,16 +2,20 @@
 export const MIN_SELECTION_CHARS = 2;
 
 /**
- * Split a user text selection into speakable lines/paragraphs.
+ * Split a user text selection into speakable paragraphs.
+ * Prefers blank-line breaks so a selected paragraph is read in one request.
  */
 export function selectionToParagraphs(text: string): string[] {
   const clean = text.replace(/\r\n?/g, '\n').trim();
   if (!clean) return [];
 
-  return clean
-    .split(/\n+/)
-    .map((part) => part.replace(/[ \t\f\v]+/g, ' ').trim())
+  const byBlank = clean
+    .split(/\n\s*\n/)
+    .map((part) => part.replace(/\s+/g, ' ').trim())
     .filter(Boolean);
+  if (byBlank.length > 1) return byBlank;
+
+  return [clean.replace(/\s+/g, ' ').trim()].filter(Boolean);
 }
 
 /**
@@ -84,7 +88,14 @@ export class SelectionCapture {
   private isInsideExtensionUi(node: Node): boolean {
     const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
     if (!el) return false;
-    if (el.closest?.('[data-dastresa-root], #dastresa-root, [id^="dastresa"]')) return true;
+    if (
+      el.closest?.(
+        '[data-Dastresa], [data-dastresa-root], #Dastresa-toolbar-host, #Dastresa-root, #dastresa-root',
+      )
+    ) {
+      return true;
+    }
+    if (el.id?.toLowerCase().includes('dastresa')) return true;
     // Walk into shadow hosts if needed.
     let root: Node | null = el;
     while (root) {
@@ -92,7 +103,11 @@ export class SelectionCapture {
       if (parent instanceof ShadowRoot) {
         const host: Element = parent.host;
         const hostId = host.id?.toLowerCase() ?? '';
-        if (hostId.includes('dastresa') || host.hasAttribute('data-dastresa-root')) {
+        if (
+          hostId.includes('dastresa') ||
+          host.hasAttribute('data-dastresa-root') ||
+          host.hasAttribute('data-Dastresa')
+        ) {
           return true;
         }
         root = host;
