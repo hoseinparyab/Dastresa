@@ -1,6 +1,6 @@
 import type { FeatureContext, IFeature, ISpeechEngine, SpeechState } from '@/core/contracts';
 import { EVENTS, FEATURE_IDS, STORAGE_KEYS } from '@/core/constants';
-import { chunkTextForTts } from '@/core/api/persian-tts';
+import { chunkTextForTts, splitMixedLanguageSegments } from '@/core/api/persian-tts';
 import { parseSettings, type SpeechSettings } from '@/core/settings';
 import {
   clearSpeechHighlight,
@@ -278,26 +278,73 @@ export class SpeechEngine implements ISpeechEngine {
       return;
     }
 
-    this.setState('loading');
-    this.onNotice?.('info', 'speechLoading');
     this.onParagraph(this.index, text);
     this.scrollToHighlight(text);
 
-    const dataUrl = await requestPersianAudio(text);
-    if (this.cancelled || myRun !== this.runId) return;
-
-    try {
-      await this.playDataUrl(dataUrl, myRun);
-    } catch (error) {
+    const segments = splitMixedLanguageSegments(text);
+    for (const seg of segments) {
       if (this.cancelled || myRun !== this.runId) return;
-      this.onNotice?.('error', 'speechErrorPlay');
-      throw error;
+
+      if (seg.lang === 'en') {
+        await this.speakBrowserSingle(seg.text, myRun);
+        continue;
+      }
+
+      this.setState('loading');
+      this.onNotice?.('info', 'speechLoading');
+      const dataUrl = await requestPersianAudio(seg.text);
+      if (this.cancelled || myRun !== this.runId) return;
+
+      try {
+        await this.playDataUrl(dataUrl, myRun);
+      } catch (error) {
+        if (this.cancelled || myRun !== this.runId) return;
+        this.onNotice?.('error', 'speechErrorPlay');
+        throw error;
+      }
     }
 
     if (this.cancelled || myRun !== this.runId) return;
     this.index += 1;
     if (this.index < this.paragraphs.length) await this.speakRemoteCurrent(myRun);
     else this.setState('idle');
+  }
+
+  private speakBrowserSingle(text: string, myRun: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (this.cancelled || myRun !== this.runId) {
+        resolve();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = this.settings.rate;
+      utterance.pitch = this.settings.pitch;
+      utterance.volume = this.settings.volume;
+      const voice = this.pickVoiceForText(text);
+      if (voice) utterance.voice = voice;
+      utterance.lang =
+        voice?.lang || (this.hasPersian(text) ? 'fa-IR' : this.doc.documentElement.lang || 'en-US');
+
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      utterance.onstart = () => {
+        if (this.cancelled || myRun !== this.runId) {
+          finish();
+          return;
+        }
+        this.setState('playing');
+        this.onNotice?.('info', 'speechPlaying');
+      };
+      utterance.onend = finish;
+      utterance.onerror = finish;
+
+      this.synth.cancel();
+      this.synth.speak(utterance);
+    });
   }
 
   private speakBrowserCurrent(myRun: number): void {
@@ -312,11 +359,10 @@ export class SpeechEngine implements ISpeechEngine {
     utterance.rate = this.settings.rate;
     utterance.pitch = this.settings.pitch;
     utterance.volume = this.settings.volume;
-    const voice = this.pickVoice();
+    const voice = this.pickVoiceForText(text);
     if (voice) utterance.voice = voice;
     utterance.lang =
-      voice?.lang ||
-      (/[\u0600-\u06FF]/.test(text) ? 'fa-IR' : document.documentElement.lang || 'en-US');
+      voice?.lang || (this.hasPersian(text) ? 'fa-IR' : this.doc.documentElement.lang || 'en-US');
 
     utterance.onstart = () => {
       if (this.cancelled || myRun !== this.runId) return;
@@ -341,6 +387,10 @@ export class SpeechEngine implements ISpeechEngine {
     this.synth.speak(utterance);
   }
 
+  private hasPersian(text: string): boolean {
+    return /[\u0600-\u06FF]/.test(text);
+  }
+
   private findPersianVoice(): SpeechSynthesisVoice | null {
     const voices = this.synth.getVoices();
     return (
@@ -350,8 +400,11 @@ export class SpeechEngine implements ISpeechEngine {
     );
   }
 
-  private pickVoice(): SpeechSynthesisVoice | null {
+  private pickVoiceForText(text: string): SpeechSynthesisVoice | null {
     const voices = this.synth.getVoices();
+    if (!this.hasPersian(text)) {
+      return voices.find((v) => v.lang.toLowerCase().startsWith('en')) || voices[0] || null;
+    }
     if (this.settings.voiceURI) {
       const exact = voices.find((v) => v.voiceURI === this.settings.voiceURI);
       if (exact) return exact;
@@ -479,9 +532,10 @@ export class TextToSpeechFeature implements IFeature {
 
   private async startReading(opts: { preferSelection: boolean }): Promise<void> {
     if (!this.engine) return;
+    // Capture selection synchronously before any await so toolbar click collapse cannot race it.
+    const selected = opts.preferSelection ? this.selection.paragraphs() : [];
     try {
       await this.hydrateSpeechSettings();
-      const selected = opts.preferSelection ? this.selection.paragraphs() : [];
       if (selected.length > 0) {
         await this.engine.play(selected);
         return;
