@@ -1,5 +1,6 @@
 import { createContainer } from '@/core/di';
 import { EVENTS } from '@/core/constants';
+import { debounce } from '@/core/utils';
 import { createChromeStorage, feature as storageFeature } from '@/features/storage';
 import { feature as settingsFeature } from '@/features/settings';
 import {
@@ -39,8 +40,12 @@ async function boot(): Promise<void> {
     }
   });
 
-  container.bus.on(EVENTS.TOOLBAR_MOVED, ({ x, y }) => {
+  const persistToolbarPos = debounce((x: number, y: number) => {
     void settingsService().update({ toolbarPosition: { x, y } });
+  }, 250);
+
+  container.bus.on(EVENTS.TOOLBAR_MOVED, ({ x, y }) => {
+    persistToolbarPos(x, y);
   });
 
   container.bus.on(EVENTS.SETTINGS_CHANGED, ({ settings: next }) => {
