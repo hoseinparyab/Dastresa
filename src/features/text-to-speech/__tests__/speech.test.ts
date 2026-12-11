@@ -271,4 +271,49 @@ describe('SpeechEngine', () => {
     expect(computeRtf(1000, -1)).toBe(0);
     expect(computeRtf(Number.NaN, 2)).toBe(0);
   });
+
+  it('prewarms multiple initial Persian chunks up to TARGET_AHEAD_SEC', async () => {
+    const requested: string[] = [];
+    const g = globalThis as unknown as {
+      chrome?: { runtime?: { id?: string; sendMessage?: unknown } };
+    };
+    const prevChrome = g.chrome;
+    g.chrome = {
+      runtime: {
+        id: 'test-ext',
+        sendMessage: vi.fn(async (msg: { text: string }) => {
+          requested.push(msg.text);
+          return { ok: true, dataUrl: 'data:audio/wav;base64,UklGRg==' };
+        }),
+      },
+    };
+
+    try {
+      const engine = new SpeechEngine(
+        window.speechSynthesis,
+        () => undefined,
+        () => undefined,
+      );
+      engine.configure({
+        rate: 1,
+        pitch: 1,
+        volume: 1,
+        voiceURI: '',
+        preferPersian: true,
+        provider: 'persian-server',
+        autoReadOnEnable: false,
+      });
+
+      engine.prewarm([
+        'تیتر مقاله برای تست پیش‌گرم کردن',
+        'پاراگراف اول مقاله که به اندازه کافی طولانی است و حدود صد کاراکتر دارد.',
+        'پاراگراف دوم مقاله که آن هم برای تست پیش‌گرم شدن صف است.',
+      ]);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(requested.length).toBeGreaterThanOrEqual(2);
+      expect(requested[0]).toBe('تیتر مقاله برای تست پیش‌گرم کردن');
+    } finally {
+      g.chrome = prevChrome;
+    }
+  });
 });

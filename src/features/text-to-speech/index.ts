@@ -7,7 +7,11 @@ import {
   splitMixedLanguageSegments,
   type PersianTtsTimings,
 } from '@/core/api/persian-tts';
-import { TtsPipeline, type TtsPipelineItem } from '@/features/text-to-speech/pipeline';
+import {
+  TARGET_AHEAD_SEC,
+  TtsPipeline,
+  type TtsPipelineItem,
+} from '@/features/text-to-speech/pipeline';
 import { parseSettings, type SpeechSettings } from '@/core/settings';
 import {
   clearSpeechHighlight,
@@ -129,6 +133,7 @@ export class SpeechEngine implements ISpeechEngine {
   private bufferSource: AudioBufferSourceNode | null = null;
   private cancelled = false;
   private runId = 0;
+  private prewarmRunId = 0;
   private pipeline: TtsPipeline | null = null;
   private nextPlayTime = 0;
 
@@ -146,6 +151,7 @@ export class SpeechEngine implements ISpeechEngine {
   }
 
   async play(paragraphs: string[] = this.paragraphs): Promise<void> {
+    this.prewarmRunId += 1;
     const myRun = ++this.runId;
     this.cancelled = false;
     this.pipeline?.cancel();
@@ -233,6 +239,7 @@ export class SpeechEngine implements ISpeechEngine {
   }
 
   stop(): void {
+    this.prewarmRunId += 1;
     this.runId += 1;
     this.cancelled = true;
     this.pipeline?.cancel();
@@ -312,17 +319,43 @@ export class SpeechEngine implements ISpeechEngine {
     return this.audioCtx;
   }
 
-  /** Pre-warm initial Persian chunks in background (safe before user gesture). */
+  /**
+   * Pre-synthesize the first several Persian chunks (up to TARGET_AHEAD_SEC)
+   * into the background IndexedDB cache before the user clicks Read.
+   */
   prewarm(paragraphs: string[]): void {
     if (this.settings.provider !== 'persian-server') return;
+    const myPrewarm = ++this.prewarmRunId;
     const chunks = splitFastFirstChunk(
       paragraphs.flatMap((p) => chunkTextForTts(p)).filter((p) => p.trim().length > 0),
     );
-    const firstFa = chunks
-      .flatMap((c) => splitMixedLanguageSegments(c))
-      .find((s) => s.lang === 'fa')?.text;
-    if (!firstFa) return;
-    void requestPersianAudio(firstFa).catch(() => undefined);
+    const EST_CHARS_PER_SEC = 12;
+    const maxChars = TARGET_AHEAD_SEC * EST_CHARS_PER_SEC;
+    const targets: string[] = [];
+    let totalChars = 0;
+
+    for (const chunk of chunks) {
+      for (const seg of splitMixedLanguageSegments(chunk)) {
+        if (seg.lang !== 'fa') continue;
+        targets.push(seg.text);
+        totalChars += seg.text.length;
+        if (totalChars >= maxChars) break;
+      }
+      if (totalChars >= maxChars) break;
+    }
+    if (targets.length === 0) return;
+
+    void (async () => {
+      for (const text of targets) {
+        if (myPrewarm !== this.prewarmRunId || this.state !== 'idle') break;
+        try {
+          await requestPersianAudio(text);
+        } catch {
+          // Best-effort prewarm; stop on transient failure.
+          break;
+        }
+      }
+    })();
   }
 
   private async decodeAudioPayload(
@@ -628,6 +661,16 @@ export class TextToSpeechFeature implements IFeature {
         if (command === 'pause') this.engine.pause();
         if (command === 'resume') this.engine.resume();
         if (command === 'stop') this.engine.stop();
+      }),
+    );
+    this.unsubs.push(
+      ctx.bus.on(EVENTS.TOOLBAR_OPENED, () => {
+        if (!this.enabled || !this.engine) return;
+        const state = this.engine.getState();
+        if (state === 'idle' || state === 'stopped') {
+          const initial = this.paragraphs.length ? this.paragraphs : this.fromPage();
+          if (initial.length > 0) this.engine.prewarm(initial);
+        }
       }),
     );
     this.unsubs.push(

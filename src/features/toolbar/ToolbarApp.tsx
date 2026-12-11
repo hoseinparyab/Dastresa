@@ -95,6 +95,7 @@ export interface ToolbarAppProps {
   pageTypeLabel?: string;
   onCommand: (command: Command) => void;
   onMoved: (x: number, y: number) => void;
+  onOpened?: () => void;
 }
 
 function BtnGrid({
@@ -139,6 +140,7 @@ export function ToolbarApp({
   pageTypeLabel,
   onCommand,
   onMoved,
+  onOpened,
 }: ToolbarAppProps) {
   const dockRef = useRef<HTMLDivElement | null>(null);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
@@ -171,6 +173,10 @@ export function ToolbarApp({
   const speechNeedsPanel =
     speechLoading || speechStatus?.level === 'warn' || speechStatus?.level === 'error';
   const panelOpen = open || speechNeedsPanel;
+
+  useEffect(() => {
+    if (open) onOpened?.();
+  }, [open, onOpened]);
 
   const liveHeight = useCallback(() => {
     const el = dockRef.current;
