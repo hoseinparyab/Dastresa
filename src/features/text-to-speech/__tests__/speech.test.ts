@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { chunkTextForTts, splitMixedLanguageSegments } from '@/core/api/persian-tts';
+import {
+  chunkTextForTts,
+  splitFastFirstChunk,
+  splitMixedLanguageSegments,
+} from '@/core/api/persian-tts';
 import { SpeechEngine } from '@/features/text-to-speech';
 
 describe('SpeechEngine', () => {
@@ -150,5 +154,105 @@ describe('SpeechEngine', () => {
       { text: 'The Witness', lang: 'en' },
       { text: 'ثابت کرده بود که چه نابغه‌ای در سال 2026 است.', lang: 'fa' },
     ]);
+  });
+
+  it('prefetches the next Persian paragraph while the current paragraph is playing', async () => {
+    const requested: string[] = [];
+    const sendMessageMock = vi.fn(async (msg: { text: string }) => {
+      requested.push(msg.text);
+      return { ok: true, dataUrl: 'data:audio/wav;base64,UklGRg==' };
+    });
+
+    const g = globalThis as unknown as {
+      AudioContext?: unknown;
+      chrome?: { runtime?: { id?: string; sendMessage?: unknown } };
+      fetch?: unknown;
+    };
+    const prevAC = g.AudioContext;
+    const prevChrome = g.chrome;
+    const prevFetch = g.fetch;
+
+    let releaseFirstAudio!: () => void;
+    let firstAudioStarted = false;
+    let seenSecondRequestBeforeFirstEnded = false;
+
+    g.chrome = {
+      runtime: { id: 'test-ext', sendMessage: sendMessageMock },
+    };
+    g.fetch = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new ArrayBuffer(8),
+    }));
+    g.AudioContext = class {
+      state = 'running';
+      resume = async () => undefined;
+      decodeAudioData = async () => ({ duration: 1 });
+      createGain = () => ({ gain: { value: 1 }, connect: () => undefined });
+      createBufferSource = () => {
+        const src: {
+          buffer: unknown;
+          playbackRate: { value: number };
+          onended: (() => void) | null;
+          connect: () => void;
+          start: () => void;
+          stop: () => void;
+          disconnect: () => void;
+        } = {
+          buffer: null,
+          playbackRate: { value: 1 },
+          onended: null,
+          connect: () => undefined,
+          start: () => {
+            if (!firstAudioStarted) {
+              firstAudioStarted = true;
+              queueMicrotask(() => {
+                seenSecondRequestBeforeFirstEnded = requested.includes('پاراگراف دوم');
+                releaseFirstAudio = () => src.onended?.();
+                releaseFirstAudio();
+              });
+            } else {
+              queueMicrotask(() => src.onended?.());
+            }
+          },
+          stop: () => undefined,
+          disconnect: () => undefined,
+        };
+        return src;
+      };
+    };
+
+    try {
+      const engine = new SpeechEngine(
+        window.speechSynthesis,
+        () => undefined,
+        () => undefined,
+      );
+      engine.configure({
+        rate: 1,
+        pitch: 1,
+        volume: 1,
+        voiceURI: '',
+        preferPersian: true,
+        provider: 'persian-server',
+        autoReadOnEnable: false,
+      });
+
+      await engine.play(['پاراگراف اول', 'پاراگراف دوم', 'پاراگراف سوم']);
+      expect(requested).toEqual(['پاراگراف اول', 'پاراگراف دوم', 'پاراگراف سوم']);
+      expect(seenSecondRequestBeforeFirstEnded).toBe(true);
+    } finally {
+      g.AudioContext = prevAC;
+      g.chrome = prevChrome;
+      g.fetch = prevFetch;
+    }
+  });
+
+  it('splits a long first paragraph so initial audio starts faster', () => {
+    const longFirst =
+      'این جمله اول کوتاه است برای شروع سریع پخش صدا در مرورگر. این جمله دوم طولانی‌تر است که بعد از شروع پخش اول در صف پیش‌پردازش آماده می‌شود و بدون مکث پخش خواهد شد.';
+    const res = splitFastFirstChunk([longFirst, 'پاراگراف دوم'], 80);
+    expect(res[0]).toBe('این جمله اول کوتاه است برای شروع سریع پخش صدا در مرورگر.');
+    expect(res.at(-1)).toBe('پاراگراف دوم');
+    expect(res.length).toBeGreaterThanOrEqual(3);
   });
 });
