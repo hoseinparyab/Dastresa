@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   chunkTextForTts,
+  computeRtf,
   splitFastFirstChunk,
   splitMixedLanguageSegments,
 } from '@/core/api/persian-tts';
@@ -254,5 +255,13 @@ describe('SpeechEngine', () => {
     expect(res[0]).toBe('این جمله اول کوتاه است برای شروع سریع پخش صدا در مرورگر.');
     expect(res.at(-1)).toBe('پاراگراف دوم');
     expect(res.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('computes RTF safely for valid and invalid durations', () => {
+    expect(computeRtf(2000, 4)).toBeCloseTo(0.5, 5);
+    expect(computeRtf(5000, 2)).toBeCloseTo(2.5, 5);
+    expect(computeRtf(1000, 0)).toBe(0);
+    expect(computeRtf(1000, -1)).toBe(0);
+    expect(computeRtf(Number.NaN, 2)).toBe(0);
   });
 });

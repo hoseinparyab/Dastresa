@@ -60,7 +60,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           username: secrets.persianTtsUsername?.trim() || PERSIAN_TTS.DEFAULT_USERNAME,
           password: secrets.persianTtsPassword?.trim() || PERSIAN_TTS.DEFAULT_PASSWORD,
         });
-        sendResponse({ ok: true, dataUrl: result.dataUrl, meta: result.meta });
+        sendResponse({
+          ok: true,
+          dataUrl: result.dataUrl,
+          meta: result.meta,
+          timings: result.timings,
+        });
       } catch (error) {
         sendResponse({
           ok: false,

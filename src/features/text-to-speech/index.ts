@@ -2,8 +2,10 @@ import type { FeatureContext, IFeature, ISpeechEngine, SpeechState } from '@/cor
 import { EVENTS, FEATURE_IDS, STORAGE_KEYS } from '@/core/constants';
 import {
   chunkTextForTts,
+  computeRtf,
   splitFastFirstChunk,
   splitMixedLanguageSegments,
+  type PersianTtsTimings,
   type SpeechSegment,
 } from '@/core/api/persian-tts';
 import { parseSettings, type SpeechSettings } from '@/core/settings';
@@ -16,7 +18,8 @@ import {
 import { collectArticleParagraphs } from '@/features/text-to-speech/page-text';
 import { SelectionCapture } from '@/features/text-to-speech/selection';
 
-type SynthResponse = { ok: true; dataUrl: string } | { ok: false; error?: string };
+type SynthResponse =
+  { ok: true; dataUrl: string; timings?: PersianTtsTimings } | { ok: false; error?: string };
 
 export type SpeechNoticeCode =
   | 'speechLoading'
@@ -34,7 +37,9 @@ function isExtensionContextInvalidated(error: unknown): boolean {
   return /extension context invalidated/i.test(msg) || !chrome.runtime?.id;
 }
 
-async function requestPersianAudio(text: string): Promise<string> {
+type PersianAudioPayload = { dataUrl: string; timings?: PersianTtsTimings };
+
+async function requestPersianAudio(text: string): Promise<PersianAudioPayload> {
   if (!chrome.runtime?.id) {
     throw new Error('Extension context invalidated.');
   }
@@ -55,10 +60,57 @@ async function requestPersianAudio(text: string): Promise<string> {
       response && 'error' in response ? String(response.error) : 'persian_tts_failed',
     );
   }
-  return response.dataUrl;
+  return { dataUrl: response.dataUrl, timings: response.timings };
 }
 
-const PREFETCH_AHEAD = 4;
+const PREFETCH_AHEAD = 6;
+const SILENCE_THRESHOLD = 0.008;
+const SILENCE_PAD_SEC = 0.015;
+export const TTS_DEBUG = false;
+
+function trimAudioBufferSilence(ctx: AudioContext, buffer: AudioBuffer): AudioBuffer {
+  if (
+    typeof ctx.createBuffer !== 'function' ||
+    buffer.length === 0 ||
+    buffer.numberOfChannels === 0
+  ) {
+    return buffer;
+  }
+  const channels = buffer.numberOfChannels;
+  const len = buffer.length;
+  let first = len;
+  let last = -1;
+
+  for (let c = 0; c < channels; c += 1) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < len; i += 1) {
+      if (Math.abs(data[i]!) > SILENCE_THRESHOLD) {
+        if (i < first) first = i;
+        break;
+      }
+    }
+    for (let i = len - 1; i >= 0; i -= 1) {
+      if (Math.abs(data[i]!) > SILENCE_THRESHOLD) {
+        if (i > last) last = i;
+        break;
+      }
+    }
+  }
+
+  if (last <= first) return buffer;
+  const pad = Math.floor(buffer.sampleRate * SILENCE_PAD_SEC);
+  const start = Math.max(0, first - pad);
+  const end = Math.min(len, last + pad + 1);
+  const trimmedLen = end - start;
+  // Skip copying if less than 40ms would be trimmed.
+  if (trimmedLen >= len - Math.floor(buffer.sampleRate * 0.04)) return buffer;
+
+  const out = ctx.createBuffer(channels, trimmedLen, buffer.sampleRate);
+  for (let c = 0; c < channels; c += 1) {
+    out.copyToChannel(buffer.getChannelData(c).subarray(start, end), c);
+  }
+  return out;
+}
 
 export class SpeechEngine implements ISpeechEngine {
   private state: SpeechState = 'idle';
@@ -79,7 +131,7 @@ export class SpeechEngine implements ISpeechEngine {
   private cancelled = false;
   private runId = 0;
   private bufferCache = new Map<string, Promise<AudioBuffer>>();
-  private prewarmedDataUrls = new Map<string, Promise<string>>();
+  private prewarmedDataUrls = new Map<string, Promise<PersianAudioPayload>>();
   private prefetchQueue: string[] = [];
   private prefetchWorkerRunning = false;
 
@@ -263,33 +315,62 @@ export class SpeechEngine implements ISpeechEngine {
     return this.audioCtx;
   }
 
-  /** Pre-fetch raw audio dataUrl without touching AudioContext (safe before user gesture). */
+  /** Pre-fetch up to 2 initial Persian chunks without touching AudioContext (safe before user gesture). */
   prewarm(paragraphs: string[]): void {
     if (this.settings.provider !== 'persian-server') return;
     const chunks = splitFastFirstChunk(
       paragraphs.flatMap((p) => chunkTextForTts(p)).filter((p) => p.trim().length > 0),
     );
-    const first = chunks[0];
-    if (!first) return;
-    const fa = splitMixedLanguageSegments(first).find((s) => s.lang === 'fa')?.text;
-    if (!fa || this.prewarmedDataUrls.has(fa)) return;
-    const p = requestPersianAudio(fa);
-    p.catch(() => undefined);
-    this.prewarmedDataUrls.set(fa, p);
+    const targets: string[] = [];
+    for (const chunk of chunks) {
+      for (const seg of splitMixedLanguageSegments(chunk)) {
+        if (seg.lang === 'fa' && !this.prewarmedDataUrls.has(seg.text)) {
+          targets.push(seg.text);
+          if (targets.length >= 2) break;
+        }
+      }
+      if (targets.length >= 2) break;
+    }
+    if (targets.length === 0) return;
+
+    void (async () => {
+      for (const text of targets) {
+        if (this.prewarmedDataUrls.has(text)) continue;
+        const p = requestPersianAudio(text);
+        p.catch(() => undefined);
+        this.prewarmedDataUrls.set(text, p);
+        try {
+          await p;
+        } catch {
+          this.prewarmedDataUrls.delete(text);
+        }
+      }
+    })();
   }
 
   private async fetchAndDecodeAudio(text: string, myRun: number): Promise<AudioBuffer> {
     const ctx = await this.ensureAudioContext();
     const prewarmed = this.prewarmedDataUrls.get(text);
     if (prewarmed) this.prewarmedDataUrls.delete(text);
-    const dataUrl = await (prewarmed ?? requestPersianAudio(text));
+    const { dataUrl, timings } = await (prewarmed ?? requestPersianAudio(text));
     if (this.cancelled || myRun !== this.runId) {
       throw new Error('persian_tts_cancelled');
     }
     const res = await fetch(dataUrl);
     if (!res.ok) throw new Error('persian_tts_play_error');
     const raw = await res.arrayBuffer();
-    return ctx.decodeAudioData(raw.slice(0));
+    const decoded = await ctx.decodeAudioData(raw.slice(0));
+    if (TTS_DEBUG) {
+      const audioDurationSec = decoded.duration;
+      const rtf = timings ? computeRtf(timings.totalMs, audioDurationSec) : 0;
+      console.debug('[Dastresa][tts]', {
+        chars: text.length,
+        audioDurationSec: Number(audioDurationSec.toFixed(2)),
+        rtf: Number(rtf.toFixed(2)),
+        ...timings,
+      });
+    }
+    return trimAudioBufferSilence(ctx, decoded);
   }
 
   private async playAudioBuffer(buffer: AudioBuffer, myRun: number): Promise<void> {
@@ -675,7 +756,7 @@ export class TextToSpeechFeature implements IFeature {
           console.warn('[Dastresa] auto-read failed', error);
         }
       })();
-    }, 700);
+    }, 150);
   }
 
   private clearAutoRead(): void {

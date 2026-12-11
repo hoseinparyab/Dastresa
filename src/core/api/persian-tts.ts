@@ -15,8 +15,8 @@ export const PERSIAN_TTS = {
     eosThreshold: -2.0,
     maxTokens: 18,
     voiceSec: 5.0,
-    joinSec: 0.15,
-    pauseSec: 0.3,
+    joinSec: 0.08,
+    pauseSec: 0.12,
   },
 } as const;
 
@@ -25,11 +25,30 @@ export type PersianTtsAuth = {
   password: string;
 };
 
+export type PersianTtsTimings = {
+  loginMs: number;
+  callMs: number;
+  pollMs: number;
+  downloadMs: number;
+  encodeMs: number;
+  totalMs: number;
+  cacheHit?: boolean;
+};
+
 export type PersianTtsResult = {
   /** data:audio/wav;base64,... for content-script playback */
   dataUrl: string;
   meta?: string;
+  timings?: PersianTtsTimings;
 };
+
+/** Pure helper: Real-Time Factor = synthesis time (sec) / audio duration (sec). */
+export function computeRtf(totalMs: number, audioDurationSec: number): number {
+  if (!Number.isFinite(totalMs) || !Number.isFinite(audioDurationSec) || audioDurationSec <= 0) {
+    return 0;
+  }
+  return Math.max(0, totalMs) / 1000 / audioDurationSec;
+}
 
 const REQUEST_TIMEOUT_MS = 25_000;
 
@@ -72,10 +91,10 @@ async function login(auth: PersianTtsAuth): Promise<void> {
   loggedInAt = Date.now();
 }
 
-function parseCompletePayload(streamText: string): {
+function tryParseCompletePayload(streamText: string): {
   url?: string;
   meta?: string;
-} {
+} | null {
   const blocks = streamText.split('\n\n');
   for (const block of blocks) {
     if (!block.includes('event: complete')) continue;
@@ -89,7 +108,7 @@ function parseCompletePayload(streamText: string): {
     const meta = typeof parsed[1] === 'string' ? parsed[1] : undefined;
     return { url: file?.url, meta };
   }
-  throw new Error('persian_tts_no_audio');
+  return null;
 }
 
 async function waitForAudioUrl(eventId: string): Promise<{ url: string; meta?: string }> {
@@ -102,25 +121,59 @@ async function waitForAudioUrl(eventId: string): Promise<{ url: string; meta?: s
   if (!res.ok) {
     throw new Error(`persian_tts_poll_${res.status}`);
   }
-  const text = await res.text();
-  const { url, meta } = parseCompletePayload(text);
-  if (!url) throw new Error('persian_tts_no_audio');
-  return { url, meta };
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (value) {
+          buffer += decoder.decode(value, { stream: true });
+          const parsed = tryParseCompletePayload(buffer);
+          if (parsed) {
+            if (!parsed.url) throw new Error('persian_tts_no_audio');
+            void reader.cancel().catch(() => undefined);
+            return { url: parsed.url, meta: parsed.meta };
+          }
+        }
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    const text = await res.text();
+    const parsed = tryParseCompletePayload(text);
+    if (parsed?.url) return { url: parsed.url, meta: parsed.meta };
+  }
+  throw new Error('persian_tts_no_audio');
 }
 
-async function audioUrlToDataUrl(url: string): Promise<string> {
-  const res = await fetchWithTimeout(url, { credentials: 'include' });
-  if (!res.ok) throw new Error(`persian_tts_audio_${res.status}`);
-  const buf = await res.arrayBuffer();
-  const bytes = new Uint8Array(buf);
+export function encodeBytesToDataUrl(bytes: Uint8Array, mime: string): string {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
-  const b64 = btoa(binary);
+  return `data:${mime || 'audio/wav'};base64,${btoa(binary)}`;
+}
+
+async function downloadAndEncodeAudio(
+  url: string,
+): Promise<{ dataUrl: string; downloadMs: number; encodeMs: number }> {
+  const tDownload = performance.now();
+  const res = await fetchWithTimeout(url, { credentials: 'include' });
+  if (!res.ok) throw new Error(`persian_tts_audio_${res.status}`);
+  const buf = await res.arrayBuffer();
+  const downloadMs = Math.round(performance.now() - tDownload);
+
+  const tEncode = performance.now();
+  const bytes = new Uint8Array(buf);
   const mime = res.headers.get('content-type') || 'audio/wav';
-  return `data:${mime};base64,${b64}`;
+  const dataUrl = encodeBytesToDataUrl(bytes, mime);
+  const encodeMs = Math.round(performance.now() - tEncode);
+  return { dataUrl, downloadMs, encodeMs };
 }
 
 export async function synthesizePersianSpeech(
@@ -133,7 +186,11 @@ export async function synthesizePersianSpeech(
   const trimmed = text.trim();
   if (!trimmed) throw new Error('persian_tts_empty');
 
+  const tTotal = performance.now();
+  const tLogin = performance.now();
   await login(auth);
+  let loginMs = Math.round(performance.now() - tLogin);
+
   const d = PERSIAN_TTS.DEFAULTS;
   const payload = {
     data: [
@@ -148,6 +205,7 @@ export async function synthesizePersianSpeech(
     ],
   };
 
+  const tCall = performance.now();
   let call = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -157,7 +215,9 @@ export async function synthesizePersianSpeech(
 
   if (call.status === 401 || call.status === 403) {
     loggedInAt = 0;
+    const tRelogin = performance.now();
     await login(auth);
+    loginMs += Math.round(performance.now() - tRelogin);
     call = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -165,6 +225,7 @@ export async function synthesizePersianSpeech(
       credentials: 'include',
     });
   }
+  const callMs = Math.round(performance.now() - tCall);
 
   if (!call.ok) {
     throw new Error(`persian_tts_call_${call.status}`);
@@ -173,9 +234,17 @@ export async function synthesizePersianSpeech(
   const json = (await call.json()) as { event_id?: string };
   if (!json.event_id) throw new Error('persian_tts_no_event');
 
+  const tPoll = performance.now();
   const { url, meta } = await waitForAudioUrl(json.event_id);
-  const dataUrl = await audioUrlToDataUrl(url);
-  return { dataUrl, meta };
+  const pollMs = Math.round(performance.now() - tPoll);
+
+  const { dataUrl, downloadMs, encodeMs } = await downloadAndEncodeAudio(url);
+  const totalMs = Math.round(performance.now() - tTotal);
+  return {
+    dataUrl,
+    meta,
+    timings: { loginMs, callMs, pollMs, downloadMs, encodeMs, totalMs },
+  };
 }
 
 export type SpeechSegment = {
