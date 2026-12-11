@@ -3,13 +3,15 @@
  * Network calls must run from the extension background (auth cookies).
  */
 
+const env = (import.meta as { env?: Record<string, string | undefined> }).env ?? {};
+
 export const PERSIAN_TTS = {
-  BASE_URL: 'http://185.243.48.122:7860',
+  BASE_URL: (env.VITE_PERSIAN_TTS_URL ?? '').trim().replace(/\/+$/, ''),
   SYNTHESIZE_PATH: '/gradio_api/call/synthesize',
   LOGIN_PATH: '/login',
-  /** Defaults for Najino private endpoint — overridable via secrets. */
-  DEFAULT_USERNAME: 'farsi',
-  DEFAULT_PASSWORD: 'VrtLq4J4G2fIt6zwfX9r',
+  /** Optional build-time defaults via Vite env (.env.local); never hardcode secrets. */
+  DEFAULT_USERNAME: (env.VITE_PERSIAN_TTS_USER ?? '').trim(),
+  DEFAULT_PASSWORD: (env.VITE_PERSIAN_TTS_PASS ?? '').trim(),
   DEFAULTS: {
     temperature: 0.3,
     eosThreshold: -2.0,
@@ -21,6 +23,7 @@ export const PERSIAN_TTS = {
 } as const;
 
 export type PersianTtsAuth = {
+  baseUrl?: string;
   username: string;
   password: string;
 };
@@ -72,14 +75,14 @@ let loggedInAt = 0;
  * Browsers forbid setting/reading the Cookie header from fetch, so we rely on the
  * browser cookie jar (credentials: 'include' + host permission) instead.
  */
-async function login(auth: PersianTtsAuth): Promise<void> {
+async function login(baseUrl: string, auth: PersianTtsAuth): Promise<void> {
   if (loggedInAt && Date.now() - loggedInAt < 25 * 60 * 1000) return;
 
   const body = new URLSearchParams({
     username: auth.username,
     password: auth.password,
   });
-  const res = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.LOGIN_PATH}`, {
+  const res = await fetchWithTimeout(`${baseUrl}${PERSIAN_TTS.LOGIN_PATH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
@@ -111,13 +114,13 @@ function tryParseCompletePayload(streamText: string): {
   return null;
 }
 
-async function waitForAudioUrl(eventId: string): Promise<{ url: string; meta?: string }> {
-  const res = await fetchWithTimeout(
-    `${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}/${eventId}`,
-    {
-      credentials: 'include',
-    },
-  );
+async function waitForAudioUrl(
+  baseUrl: string,
+  eventId: string,
+): Promise<{ url: string; meta?: string }> {
+  const res = await fetchWithTimeout(`${baseUrl}${PERSIAN_TTS.SYNTHESIZE_PATH}/${eventId}`, {
+    credentials: 'include',
+  });
   if (!res.ok) {
     throw new Error(`persian_tts_poll_${res.status}`);
   }
@@ -191,6 +194,7 @@ async function downloadAndEncodeAudio(
 export async function synthesizePersianSpeech(
   text: string,
   auth: PersianTtsAuth = {
+    baseUrl: PERSIAN_TTS.BASE_URL,
     username: PERSIAN_TTS.DEFAULT_USERNAME,
     password: PERSIAN_TTS.DEFAULT_PASSWORD,
   },
@@ -198,9 +202,13 @@ export async function synthesizePersianSpeech(
   const trimmed = text.trim();
   if (!trimmed) throw new Error('persian_tts_empty');
 
+  const baseUrl = (auth.baseUrl ?? PERSIAN_TTS.BASE_URL).trim().replace(/\/+$/, '');
+  if (!baseUrl) throw new Error('persian_tts_not_configured');
+  if (!auth.username || !auth.password) throw new Error('persian_tts_missing_credentials');
+
   const tTotal = performance.now();
   const tLogin = performance.now();
-  await login(auth);
+  await login(baseUrl, auth);
   let loginMs = Math.round(performance.now() - tLogin);
 
   const d = PERSIAN_TTS.DEFAULTS;
@@ -218,7 +226,7 @@ export async function synthesizePersianSpeech(
   };
 
   const tCall = performance.now();
-  let call = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
+  let call = await fetchWithTimeout(`${baseUrl}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -228,9 +236,9 @@ export async function synthesizePersianSpeech(
   if (call.status === 401 || call.status === 403) {
     loggedInAt = 0;
     const tRelogin = performance.now();
-    await login(auth);
+    await login(baseUrl, auth);
     loginMs += Math.round(performance.now() - tRelogin);
-    call = await fetchWithTimeout(`${PERSIAN_TTS.BASE_URL}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
+    call = await fetchWithTimeout(`${baseUrl}${PERSIAN_TTS.SYNTHESIZE_PATH}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -247,7 +255,7 @@ export async function synthesizePersianSpeech(
   if (!json.event_id) throw new Error('persian_tts_no_event');
 
   const tPoll = performance.now();
-  const { url, meta } = await waitForAudioUrl(json.event_id);
+  const { url, meta } = await waitForAudioUrl(baseUrl, json.event_id);
   const pollMs = Math.round(performance.now() - tPoll);
 
   const { dataUrl, downloadMs, encodeMs } = await downloadAndEncodeAudio(url);
