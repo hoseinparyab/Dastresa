@@ -257,10 +257,10 @@ function splitLongLine(line: string, maxLen: number): string[] {
 }
 
 /**
- * Keep each paragraph/line whole up to `maxLen` (fewer TTS requests and pauses),
- * and split longer text at sentence boundaries.
+ * Keep each paragraph/line whole up to `maxLen` (~260 chars so playback duration
+ * comfortably exceeds single-chunk synthesis time), splitting longer text at sentence boundaries.
  */
-export function chunkTextForTts(text: string, maxLen = 420): string[] {
+export function chunkTextForTts(text: string, maxLen = 260): string[] {
   const lines = text
     .replace(/\r\n?/g, '\n')
     .split(/\n+/)
@@ -278,4 +278,22 @@ export function chunkTextForTts(text: string, maxLen = 420): string[] {
     }
   }
   return parts;
+}
+
+/**
+ * Split the very first chunk at a short sentence/clause boundary so initial
+ * audio synthesis finishes quickly while the lookahead queue fills behind it.
+ */
+export function splitFastFirstChunk(chunks: string[], firstMaxLen = 150): string[] {
+  if (chunks.length === 0) return chunks;
+  const first = chunks[0]!;
+  if (first.length <= firstMaxLen) return chunks;
+
+  const rest = chunks.slice(1);
+  const headParts = splitLongLine(first, firstMaxLen);
+  if (headParts.length <= 1) return chunks;
+  // Keep the short opener separate, and re-merge remaining parts if they fit 420 chars.
+  const opener = headParts[0]!;
+  const remainder = headParts.slice(1).join(' ');
+  return [opener, ...chunkTextForTts(remainder), ...rest];
 }
