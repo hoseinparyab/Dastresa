@@ -58,7 +58,7 @@ async function requestPersianAudio(text: string): Promise<string> {
   return response.dataUrl;
 }
 
-const PREFETCH_AHEAD = 3;
+const PREFETCH_AHEAD = 4;
 
 export class SpeechEngine implements ISpeechEngine {
   private state: SpeechState = 'idle';
@@ -80,6 +80,8 @@ export class SpeechEngine implements ISpeechEngine {
   private runId = 0;
   private bufferCache = new Map<string, Promise<AudioBuffer>>();
   private prewarmedDataUrls = new Map<string, Promise<string>>();
+  private prefetchQueue: string[] = [];
+  private prefetchWorkerRunning = false;
 
   constructor(
     private readonly synth: SpeechSynthesis,
@@ -98,6 +100,8 @@ export class SpeechEngine implements ISpeechEngine {
     const myRun = ++this.runId;
     this.cancelled = false;
     this.bufferCache.clear();
+    this.prefetchQueue = [];
+    this.prefetchWorkerRunning = false;
     this.stopPlaybackOnly();
     const rawChunks = paragraphs
       .flatMap((p) => chunkTextForTts(p))
@@ -183,6 +187,8 @@ export class SpeechEngine implements ISpeechEngine {
     this.runId += 1;
     this.cancelled = true;
     this.bufferCache.clear();
+    this.prefetchQueue = [];
+    this.prefetchWorkerRunning = false;
     this.stopPlaybackOnly();
     this.index = 0;
     clearSpeechHighlight(this.doc);
@@ -375,15 +381,9 @@ export class SpeechEngine implements ISpeechEngine {
       this.bufferCache.delete(text);
       return cached;
     }
-    return this.fetchAndDecodeAudio(text, myRun);
-  }
-
-  private prefetchAudioBuffer(text: string, myRun: number): void {
-    if (this.cancelled || myRun !== this.runId || !text || this.bufferCache.has(text)) return;
     const promise = this.fetchAndDecodeAudio(text, myRun);
-    // Prevent unhandled rejection noise if playback stops before this chunk is reached.
     promise.catch(() => undefined);
-    this.bufferCache.set(text, promise);
+    return promise;
   }
 
   private fillLookaheadQueue(
@@ -409,8 +409,35 @@ export class SpeechEngine implements ISpeechEngine {
         }
       }
     }
-    for (const item of upcoming) {
-      this.prefetchAudioBuffer(item, myRun);
+    this.prefetchQueue = upcoming.filter((item) => !this.bufferCache.has(item));
+    void this.pumpPrefetchQueue(myRun);
+  }
+
+  /**
+   * Process upcoming chunks strictly one-by-one in playback order so the immediate
+   * next chunk gets 100% of the TTS server without competing with later chunks.
+   */
+  private async pumpPrefetchQueue(myRun: number): Promise<void> {
+    if (this.prefetchWorkerRunning) return;
+    this.prefetchWorkerRunning = true;
+    try {
+      while (!this.cancelled && myRun === this.runId && this.prefetchQueue.length > 0) {
+        const nextText = this.prefetchQueue.shift()!;
+        if (this.bufferCache.has(nextText)) continue;
+        const promise = this.fetchAndDecodeAudio(nextText, myRun);
+        promise.catch(() => undefined);
+        this.bufferCache.set(nextText, promise);
+        try {
+          await promise;
+        } catch {
+          // If prefetch fails, remove from cache so playback can retry cleanly.
+          if (this.bufferCache.get(nextText) === promise) {
+            this.bufferCache.delete(nextText);
+          }
+        }
+      }
+    } finally {
+      this.prefetchWorkerRunning = false;
     }
   }
 
@@ -446,7 +473,9 @@ export class SpeechEngine implements ISpeechEngine {
       utterance.onend = finish;
       utterance.onerror = finish;
 
-      this.synth.cancel();
+      if (this.synth.speaking || this.synth.pending) {
+        this.synth.cancel();
+      }
       this.synth.speak(utterance);
     });
   }

@@ -257,10 +257,10 @@ function splitLongLine(line: string, maxLen: number): string[] {
 }
 
 /**
- * Keep each paragraph/line whole up to `maxLen` (~180 chars so synthesis finishes
- * faster than playback), and split longer text at sentence boundaries.
+ * Keep each paragraph/line whole up to `maxLen` (~260 chars so playback duration
+ * comfortably exceeds single-chunk synthesis time), splitting longer text at sentence boundaries.
  */
-export function chunkTextForTts(text: string, maxLen = 180): string[] {
+export function chunkTextForTts(text: string, maxLen = 260): string[] {
   const lines = text
     .replace(/\r\n?/g, '\n')
     .split(/\n+/)
