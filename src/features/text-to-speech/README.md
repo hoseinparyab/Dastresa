@@ -8,6 +8,7 @@
 2. **browser**: `SpeechSynthesis` fallback (Play / Pause / Resume / Stop)
 
 Paragraph highlight + auto-scroll. Optional **auto-read on enable**.
+Mixed Persian/English text splits English phrases to browser `SpeechSynthesis` while keeping Persian segments on `persian-server`, and user text selections are read as full paragraphs.
 
 ## Public surface
 
