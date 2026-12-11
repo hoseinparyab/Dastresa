@@ -79,6 +79,7 @@ export class SpeechEngine implements ISpeechEngine {
   private cancelled = false;
   private runId = 0;
   private bufferCache = new Map<string, Promise<AudioBuffer>>();
+  private prewarmedDataUrls = new Map<string, Promise<string>>();
 
   constructor(
     private readonly synth: SpeechSynthesis,
@@ -256,9 +257,26 @@ export class SpeechEngine implements ISpeechEngine {
     return this.audioCtx;
   }
 
+  /** Pre-fetch raw audio dataUrl without touching AudioContext (safe before user gesture). */
+  prewarm(paragraphs: string[]): void {
+    if (this.settings.provider !== 'persian-server') return;
+    const chunks = splitFastFirstChunk(
+      paragraphs.flatMap((p) => chunkTextForTts(p)).filter((p) => p.trim().length > 0),
+    );
+    const first = chunks[0];
+    if (!first) return;
+    const fa = splitMixedLanguageSegments(first).find((s) => s.lang === 'fa')?.text;
+    if (!fa || this.prewarmedDataUrls.has(fa)) return;
+    const p = requestPersianAudio(fa);
+    p.catch(() => undefined);
+    this.prewarmedDataUrls.set(fa, p);
+  }
+
   private async fetchAndDecodeAudio(text: string, myRun: number): Promise<AudioBuffer> {
     const ctx = await this.ensureAudioContext();
-    const dataUrl = await requestPersianAudio(text);
+    const prewarmed = this.prewarmedDataUrls.get(text);
+    if (prewarmed) this.prewarmedDataUrls.delete(text);
+    const dataUrl = await (prewarmed ?? requestPersianAudio(text));
     if (this.cancelled || myRun !== this.runId) {
       throw new Error('persian_tts_cancelled');
     }
@@ -596,6 +614,10 @@ export class TextToSpeechFeature implements IFeature {
 
           const ua = ctx.window.navigator?.userActivation;
           if (ua && !ua.hasBeenActive) {
+            // Pre-warm the first Persian chunk while waiting for the first user gesture.
+            const initial = this.paragraphs.length ? this.paragraphs : this.fromPage();
+            if (initial.length > 0) this.engine?.prewarm(initial);
+
             // Chrome blocks AudioContext before a user gesture; start on first interaction.
             const onFirstGesture = () => {
               this.clearGestureWait?.();
