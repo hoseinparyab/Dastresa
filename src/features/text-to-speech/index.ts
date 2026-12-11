@@ -709,6 +709,8 @@ export class TextToSpeechFeature implements IFeature {
             const onFirstGesture = () => {
               this.clearGestureWait?.();
               if (!this.enabled) return;
+              const pageContent = this.paragraphs.length ? this.paragraphs : this.fromPage();
+              if (pageContent.length === 0) return;
               void this.startReading({ preferSelection: false });
             };
             ctx.document.addEventListener('pointerdown', onFirstGesture, {
@@ -728,6 +730,8 @@ export class TextToSpeechFeature implements IFeature {
           }
 
           // Auto-read always uses page/reader content, never a stale selection.
+          const pageContent = this.paragraphs.length ? this.paragraphs : this.fromPage();
+          if (pageContent.length === 0) return;
           await this.startReading({ preferSelection: false });
         } catch (error) {
           console.warn('[Dastresa] auto-read failed', error);

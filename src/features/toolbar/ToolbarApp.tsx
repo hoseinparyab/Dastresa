@@ -117,6 +117,7 @@ function BtnGrid({
           aria-label={btn.aria}
           aria-pressed={btn.pressed === undefined ? undefined : btn.pressed}
           title={btn.aria}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => onCommand(btn.command)}
         >
           {btn.label}
