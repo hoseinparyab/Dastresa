@@ -159,6 +159,18 @@ export function encodeBytesToDataUrl(bytes: Uint8Array, mime: string): string {
   return `data:${mime || 'audio/wav'};base64,${btoa(binary)}`;
 }
 
+export function decodeDataUrlToBytes(dataUrl: string): { bytes: Uint8Array; mime: string } | null {
+  const match = /^data:([^;,]+)?(?:;base64)?,(.*)$/i.exec(dataUrl);
+  if (!match) return null;
+  const mime = match[1] || 'audio/wav';
+  const bin = atob(match[2] ?? '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return { bytes, mime };
+}
+
 async function downloadAndEncodeAudio(
   url: string,
 ): Promise<{ dataUrl: string; downloadMs: number; encodeMs: number }> {
