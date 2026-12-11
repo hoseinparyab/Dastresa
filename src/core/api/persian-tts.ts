@@ -247,51 +247,24 @@ export async function synthesizePersianSpeech(
   };
 }
 
-export type SpeechSegment = {
-  text: string;
-  lang: 'fa' | 'en';
-};
+import {
+  prepareTextForTts,
+  type PrepareTextOptions,
+  type SpeechSegment,
+} from '@/core/api/tts-text';
 
-const LATIN_PHRASE_RE =
-  /[A-Za-z0-9'’.:+\-/]*[A-Za-z][A-Za-z0-9'’.:+\-/]*(?:\s+[A-Za-z0-9'’.:+\-/]*[A-Za-z0-9][A-Za-z0-9'’.:+\-/]*)*/g;
+export type { LatinPolicy, PrepareTextOptions, SpeechSegment } from '@/core/api/tts-text';
+export { LATIN_TO_FA, prepareTextForTts } from '@/core/api/tts-text';
 
 /**
- * Split a mixed Persian/English string into ordered speech segments so
- * English words/titles inside Persian paragraphs are spoken by an English voice.
+ * Split a mixed Persian/English string into ordered speech segments.
+ * Defaults to `short-inline` so short Latin terms (< 3 words) stay in Persian.
  */
-export function splitMixedLanguageSegments(text: string): SpeechSegment[] {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (!/[\u0600-\u06FF]/.test(clean)) {
-    return [{ text: clean, lang: 'en' }];
-  }
-
-  const segments: SpeechSegment[] = [];
-  let cursor = 0;
-  for (const match of clean.matchAll(LATIN_PHRASE_RE)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    if (start > cursor) {
-      const before = clean.slice(cursor, start).trim();
-      if (before && /[\p{L}\p{N}]/u.test(before)) {
-        segments.push({ text: before, lang: 'fa' });
-      }
-    }
-    const enPart = match[0].replace(/^[\s.,:;!?]+|[\s.,:;!?]+$/g, '').trim();
-    if (enPart && /[A-Za-z]/.test(enPart)) {
-      segments.push({ text: enPart, lang: 'en' });
-    }
-    cursor = end;
-  }
-
-  if (cursor < clean.length) {
-    const tail = clean.slice(cursor).trim();
-    if (tail && /[\p{L}\p{N}]/u.test(tail)) {
-      segments.push({ text: tail, lang: 'fa' });
-    }
-  }
-
-  return segments.length > 0 ? segments : [{ text: clean, lang: 'fa' }];
+export function splitMixedLanguageSegments(
+  text: string,
+  options?: PrepareTextOptions,
+): SpeechSegment[] {
+  return prepareTextForTts(text, options);
 }
 
 function splitLongLine(line: string, maxLen: number): string[] {

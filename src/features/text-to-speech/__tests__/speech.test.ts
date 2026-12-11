@@ -143,17 +143,24 @@ describe('SpeechEngine', () => {
     }
   });
 
-  it('splits mixed Persian and English phrases inside paragraphs into ordered segments', () => {
+  it('keeps short English phrases inline by default and splits long ones', () => {
     expect(
       splitMixedLanguageSegments(
         'جاناتان بلو قبل از این با Braid و The Witness ثابت کرده بود که چه نابغه‌ای در سال 2026 است.',
       ),
     ).toEqual([
-      { text: 'جاناتان بلو قبل از این با', lang: 'fa' },
-      { text: 'Braid', lang: 'en' },
-      { text: 'و', lang: 'fa' },
-      { text: 'The Witness', lang: 'en' },
-      { text: 'ثابت کرده بود که چه نابغه‌ای در سال 2026 است.', lang: 'fa' },
+      {
+        text: 'جاناتان بلو قبل از این با Braid و The Witness ثابت کرده بود که چه نابغه‌ای در سال 2026 است.',
+        lang: 'fa',
+      },
+    ]);
+
+    expect(
+      splitMixedLanguageSegments('تجربه بازی The Order of the Sinking Star در سال 2026 جذاب است.'),
+    ).toEqual([
+      { text: 'تجربه بازی', lang: 'fa' },
+      { text: 'The Order of the Sinking Star', lang: 'en' },
+      { text: 'در سال 2026 جذاب است.', lang: 'fa' },
     ]);
   });
 
