@@ -25,7 +25,7 @@ This is **not** a screen reader. Visual reading tools (themes, zoom, reader, foc
 > Brand, store copy, and privacy: [`docs/BRAND.md`](docs/BRAND.md) · [`docs/STORE_LISTING.md`](docs/STORE_LISTING.md) · [`docs/PRIVACY.md`](docs/PRIVACY.md)  
 > Release steps: [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md) · Firefox/AMO: [`docs/FIREFOX_RELEASE.md`](docs/FIREFOX_RELEASE.md)
 
-**Current version:** `1.2.1`
+**Current version:** `1.3.0`
 
 ## Features
 
