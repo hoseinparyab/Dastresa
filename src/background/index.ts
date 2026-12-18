@@ -19,6 +19,7 @@ import {
   summarizeWithLuma,
 } from '@/features/page-summary/luma-client';
 import { readSecrets } from '@/features/storage/secrets';
+import { maySendFirefoxData } from '@/core/api/firefox-data-consent';
 
 const ttsCache = new TtsAudioCache();
 
@@ -77,6 +78,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           message.provider === 'elevenlabs' || message.provider === 'persian-server'
             ? message.provider
             : settings.speech.provider;
+
+        if (!(await maySendFirefoxData(true))) {
+          sendResponse({ ok: false, error: 'firefox_data_consent_required' });
+          return;
+        }
 
         if (requestedProvider === 'elevenlabs') {
           const modelId = settings.speech.elevenLabsModel || ELEVENLABS_API.DEFAULT_MODEL;
@@ -188,6 +194,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const text = String(message.text ?? '');
         const locale = message.locale === 'en' ? 'en' : 'fa';
         const provider = settings.summaryProvider;
+        if (!(await maySendFirefoxData(provider === 'luma' || provider === 'gemini'))) {
+          sendResponse({
+            ok: false,
+            code: 'firefox_data_consent_required',
+            error: 'firefox_data_consent_required',
+          });
+          return;
+        }
 
         let summary: string;
         if (provider === 'luma') {

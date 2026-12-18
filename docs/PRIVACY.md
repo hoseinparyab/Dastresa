@@ -42,6 +42,10 @@ When **Speech engine** is set to the Persian neural voice (default when configur
 - **No profiling or tracking by Dastresa:** The extension does not maintain a history of the pages you visit.
 - **Offline mode:** You can switch **Speech engine** to **Browser voices** anytime (100% on-device, zero network requests).
 
+### Firefox consent
+
+Offline reading and browser voices require no data transmission permission. Firefox users can grant or revoke optional permissions in Dastresa Settings or the browser’s add-ons manager. Online summary and speech require permission for website content; authenticated providers additionally require permission for authentication information. Without the necessary permission, the extension does not send the request. Online speech falls back to browser voices.
+
 ## What we do not collect
 
 Dastresa’s extension code does **not**:
