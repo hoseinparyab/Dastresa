@@ -153,9 +153,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
         const secrets = await readSecrets();
         const result = await synthesizePersianSpeech(text, {
-          baseUrl: secrets.persianTtsUrl?.trim() || PERSIAN_TTS.BASE_URL,
-          username: secrets.persianTtsUsername?.trim() || PERSIAN_TTS.DEFAULT_USERNAME,
-          password: secrets.persianTtsPassword?.trim() || PERSIAN_TTS.DEFAULT_PASSWORD,
+          baseUrl: secrets.persianTtsUrl?.trim(),
+          username: secrets.persianTtsUsername?.trim() ?? '',
+          password: secrets.persianTtsPassword?.trim() ?? '',
         });
         if (cacheKey) {
           const decoded = decodeDataUrlToBytes(result.dataUrl);
