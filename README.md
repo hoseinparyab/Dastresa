@@ -100,7 +100,7 @@ npm run pack:firefox    # AMO → release/dastresa-firefox-<version>.zip
 
 ### Local Persian TTS configuration (optional)
 
-For v1.3.1, configure an HTTPS speech endpoint and any required service credentials at runtime in the extension’s local configuration. Do not put credentials in build variables or distributed ZIPs. If no valid endpoint is configured, use browser voices. For a source build that includes these safeguards, use the [v1.3.1 tag](https://github.com/Dastresa/Dastresa/tree/v1.3.1), not an older checkout.
+For v1.3.1, configure an HTTPS speech endpoint and any required service credentials at runtime in the extension’s local `secrets` storage. Never put credentials in build variables or distributed ZIPs: a browser extension bundle is readable by its users. The Persian TTS client refuses HTTP and redirects and requires audio to come from the same HTTPS origin. If no valid endpoint is configured, the reader falls back to on-device browser voices. For a source build that includes these safeguards, use the [v1.3.1 tag](https://github.com/Dastresa/Dastresa/tree/v1.3.1), not an older checkout.
 
 ```bash
 npm run dev
